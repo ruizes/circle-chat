@@ -2,12 +2,24 @@
   <view>
     <!-- 导航栏 -->
     <u-navbar
-      :title="title"
       back-text="返回"
       customBack
       @customBack="back"
       @titleClick="titleClick"
-    ></u-navbar>
+    >
+      <view slot="title" class="navbar-title" @click="titleClick">
+        <text class="title-text">{{ title }}</text>
+        <fire-person
+          v-if="!isCircle && firePersonStatus.consecutiveDays > 0"
+          :consecutive-days="firePersonStatus.consecutiveDays"
+          :experience="firePersonStatus.experience"
+          :is-active="firePersonStatus.isActive"
+          :show-info="false"
+          size="small"
+          @click="showFirePersonDetail"
+        ></fire-person>
+      </view>
+    </u-navbar>
     <u-mask :show="showMask" :mask-click-able="true" @click="maskClick">
       <view class="to_title">
         <view class="title-img">
@@ -361,14 +373,32 @@
 <script>
 import localStore from '@/helpers/localStore.js'
 import Time from '@/helpers/time.js'
-import { chatFormat, chatDetailFormat } from '@/helpers/chat.js'
-// import { cloneLoop } from '@/helpers/utils.js'
-// import * as _ from '@/utils/lodash/lodash.js'
+import {
+  chatFormat,
+  chatDetailFormat,
+  canRecallMessage,
+  textType,
+  imgType,
+  voiceType,
+  recallType,
+  editType,
+  quoteType,
+  MSG_STATUS_SENDING,
+  MSG_STATUS_SENT,
+  MSG_STATUS_READ,
+  MSG_STATUS_FAILED
+} from '@/helpers/chat.js'
 import { mapGetters, mapState } from 'vuex'
-import { emojiUrl, receiveOneType, receiveCircleType } from '@/config/config.js'
+import { emojiUrl, receiveOneType, receiveCircleType, recallTimeLimit } from '@/config/config.js'
 import { getOldChatDetailPrivate, getOldChatDetailCircle } from '@/api/chat.js'
+import firePerson from '@/components/fire-person/fire-person.vue'
+import messageActions from '@/components/message-actions/message-actions.vue'
 
 export default {
+  components: {
+    firePerson,
+    messageActions
+  },
   data() {
     return {
       // mask显示
@@ -381,6 +411,12 @@ export default {
       showUrgent: false,
       // 标题
       title: '',
+      // 小火人状态
+      firePersonStatus: {
+        consecutiveDays: 0,
+        experience: 0,
+        isActive: false
+      },
       // loading
       showLoading: false,
       //文字消息
@@ -680,15 +716,32 @@ export default {
           { em: '👻' },
           { em: '👽' }
         ]
-      ]
+      ],
+      // 消息操作菜单
+      showActionsMenu: false,
+      actionMenuMessage: null,
+      actionMenuPosition: { x: 0, y: 0 },
+      windowWidth: 750,
+      // 引用回复
+      quoteMessage: null,
+      // 编辑消息
+      editingMessage: null,
+      // 输入状态
+      typingTimer: null,
+      isTyping: false,
+      // 对方输入状态
+      otherTyping: false,
+      otherTypingUser: null
     }
   },
 
   computed: {
     ...mapState(['imageUrl', 'uploadUrl']),
     ...mapGetters('user', ['userId', 'username', 'avatar', 'personinfo']),
-    ...mapState('chat', ['CurrentToUser', 'CurrentToCircle', 'isCircle']),
+    ...mapState('chat', ['CurrentToUser', 'CurrentToCircle', 'isCircle', 'typingUsers', 'currentTypingUser']),
     ...mapGetters('circle', ['circleInfo', 'urgent']),
+    ...mapGetters('firePerson', ['getFirePersonByUserId', 'isFirePersonActive', 'getFirePersonExp', 'getConsecutiveDays']),
+    ...mapGetters('chat', ['getChatDetail', 'getMsgById', 'isTyping']),
     style() {
       const CustomBar = this.CustomBar
       const style = `padding-top:${CustomBar}px;`
@@ -696,6 +749,36 @@ export default {
     },
     hasUrgent() {
       return Object.keys(this.urgent).length > 0 && !this.urgent.handle
+    },
+    targetId() {
+      return this.isCircle ? this.CurrentToCircle.circleId : this.CurrentToUser.userId
+    },
+    showQuotePreview() {
+      return this.quoteMessage !== null
+    },
+    quotePreviewText() {
+      if (!this.quoteMessage || !this.quoteMessage.msg) return ''
+      const msg = this.quoteMessage.msg
+      const type = msg.type
+      let text = ''
+      if (type === textType || type === editType) {
+        text = msg.content?.text || ''
+      } else if (type === imgType) {
+        text = '[图片]'
+      } else if (type === voiceType) {
+        text = '[语音]'
+      } else if (type === quoteType) {
+        text = msg.content?.text || ''
+      }
+      return text.length > 20 ? text.substring(0, 20) + '...' : text
+    },
+    isOtherTyping() {
+      if (!this.currentTypingUser) return false
+      const userId = this.currentTypingUser.userId
+      return userId && userId !== this.userId
+    },
+    otherTypingName() {
+      return this.currentTypingUser?.username || '对方'
     }
   },
 
@@ -724,21 +807,55 @@ export default {
           oldData: this.msgList,
           isCircle: this.isCircle
         })
-        /*
-        msg.msg.content = this.setPicSize(msg.msg.content)
-        this.msgImgList?.push(msg.msg.content.url)
-        this.msgList?.push(msg)
-        // 滚动到底
-        this.$nextTick(() => {
-          this.scrollToView = 'msg' + msg.msg.id
-				})
-				 */
         this.screenMsg(msg)
+      }
+    })
+
+    // 监听消息状态更新
+    uni.$on('MsgStatusUpdated', (data) => {
+      const { msgId, status } = data
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.status = status
+      }
+    })
+
+    // 监听消息撤回
+    uni.$on('MsgRecalled', (data) => {
+      const { msgId, targetId, isCircle } = data
+      if (targetId !== this.targetId || isCircle !== this.isCircle) return
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.isRecalled = true
+        this.msgList[index].msg.type = recallType
+        this.msgList[index].msg.content = { text: '撤回了一条消息' }
+      }
+    })
+
+    // 监听消息编辑
+    uni.$on('MsgEdited', (data) => {
+      const { msgId, targetId, isCircle, newContent } = data
+      if (targetId !== this.targetId || isCircle !== this.isCircle) return
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.isEdited = true
+        if (this.msgList[index].msg.content) {
+          this.msgList[index].msg.content.originalText = this.msgList[index].msg.content.text
+          this.msgList[index].msg.content.text = newContent
+        }
       }
     })
   },
 
   async onLoad(options) {
+    // 初始化窗口宽度
+    try {
+      const systemInfo = uni.getSystemInfoSync()
+      this.windowWidth = systemInfo.screenWidth * 2
+    } catch (e) {
+      this.windowWidth = 750
+    }
+
     // this.showLoading = true //开启 loading 动画
     if (options.personInfo) {
       const personInfo = JSON.parse(decodeURIComponent(options.personInfo))
@@ -791,6 +908,11 @@ export default {
 
     // 初始化聊天对象
     this.myuid = this.userId
+
+    // 初始化小火人状态
+    if (!this.isCircle && this.toUserId) {
+      this.initFirePersonStatus()
+    }
 
     // 获取聊天记录
     this.getMsgList()
@@ -958,6 +1080,11 @@ export default {
         if (msg.msg.userinfo.uid != this.myuid) {
           console.log('振动')
           uni.vibrateLong()
+          
+          // 更新小火人状态（仅私聊）
+          if (!this.isCircle && this.toUserId) {
+            this.updateFirePersonChat()
+          }
         }
       }
       if (this.isBottom) {
@@ -1261,6 +1388,11 @@ export default {
       try {
         await this.$store.dispatch('chat/send', msg)
 
+        // 更新小火人状态（仅私聊）
+        if (!this.isCircle && this.toUserId) {
+          await this.updateFirePersonChat()
+        }
+
         // 给添加到页面的消息添加样式
         // let message = _.cloneDeep(msg)
         /*
@@ -1405,12 +1537,80 @@ export default {
     },
     discard() {
       return
+    },
+
+    // 初始化小火人状态
+    async initFirePersonStatus() {
+      // 先从本地 store 获取
+      const localStatus = this.getFirePersonByUserId(this.toUserId)
+      if (localStatus) {
+        this.firePersonStatus = { ...localStatus }
+      }
+
+      // 尝试从服务器获取最新状态
+      try {
+        const serverStatus = await this.$store.dispatch('firePerson/fetchFirePersonStatus', this.toUserId)
+        if (serverStatus) {
+          this.firePersonStatus = { ...serverStatus }
+        }
+      } catch (e) {
+        console.log('从服务器获取小火人状态失败', e)
+      }
+    },
+
+    // 更新小火人聊天状态
+    async updateFirePersonChat() {
+      try {
+        const newStatus = await this.$store.dispatch('firePerson/updateChat', this.toUserId)
+        if (newStatus) {
+          this.firePersonStatus = { ...newStatus }
+        }
+      } catch (e) {
+        console.log('更新小火人状态失败', e)
+      }
+    },
+
+    // 显示小火人详情
+    showFirePersonDetail() {
+      const { consecutiveDays, experience, isActive } = this.firePersonStatus
+      let title = isActive ? '🔥 小火人模式' : '🕯️ 养火中'
+      let content = `连续聊天 ${consecutiveDays} 天\n`
+      
+      if (isActive) {
+        content += `当前经验: ${experience}\n`
+        content += `距离升级还需: ${100 - (experience % 100)} 经验`
+      } else {
+        const remainingDays = 10 - consecutiveDays
+        if (remainingDays > 0) {
+          content += `再连续聊天 ${remainingDays} 天即可开启小火人模式`
+        }
+      }
+
+      uni.showModal({
+        title: title,
+        content: content,
+        showCancel: false,
+        confirmText: '知道了'
+      })
     }
   }
 }
 </script>
 <style lang="scss">
 @import './style.scss';
+
+.navbar-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  .title-text {
+    font-size: 34rpx;
+    font-weight: 500;
+    color: #333333;
+    margin-right: 10rpx;
+  }
+}
 
 .to-create {
   .create-img {

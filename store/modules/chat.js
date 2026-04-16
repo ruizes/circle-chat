@@ -2,7 +2,26 @@ import {
 	websocketUrl,
 	receiveOneType,
 	receiveCircleType,
-	chatListName
+	chatListName,
+	textType,
+	imgType,
+	voiceType,
+	recallType,
+	editType,
+	quoteType,
+	MSG_STATUS_SENDING,
+	MSG_STATUS_SENT,
+	MSG_STATUS_READ,
+	MSG_STATUS_FAILED,
+	readReceiptType,
+	receiveReadReceiptType,
+	recallMsgType,
+	receiveRecallMsgType,
+	editMsgType,
+	receiveEditMsgType,
+	typingType,
+	receiveTypingType,
+	msgDetailName
 } from '@/config/config.js'
 import localStore from '@/helpers/localStore.js'
 import {
@@ -10,37 +29,72 @@ import {
 	updateNoReadNum,
 	initTabBarBadge,
 	formatMsg,
-	chatListFormat
+	chatListFormat,
+	generateMsgId,
+	canRecallMessage,
+	createRecallMessage,
+	createEditMessage,
+	markMsgAsRead,
+	markMsgAsSent,
+	markMsgAsFailed
 } from '@/helpers/chat.js'
 import { getOldChatList, getNoReadNum, readMsg } from '@/api/chat.js'
 
 const state = {
 	isOpen: false,
 	isCircle: false,
-	toClose: false, // 是否强制关闭连接
+	toClose: false,
 	SocketTask: false,
-	lockReconnect: false, //避免重复连接
+	lockReconnect: false,
 	reconnectTimer: false,
 	clientTimer: false,
 	serverTimer: false,
-	// 当前聊天对象
 	CurrentToUser: {
 		userId: 0,
 		username: '',
 		avatar: ''
 	},
-	// 当前聊天圈
 	CurrentToCircle: {
 		circleId: 0,
 		circleName: '',
 		circleAvatar: '',
 		circleType: '',
 		notice: '',
-		userId: 0 // 圈主 id
-	}
+		userId: 0
+	},
+	typingUsers: {},
+	currentTypingUser: null,
+	lastReadMsgId: 0
 }
 
-const getters = {}
+const getters = {
+	getChatDetail: (state) => (targetId, isCircle = false) => {
+		const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+		return localStore.get(key) || []
+	},
+
+	getMsgById: (state, getters) => (targetId, msgId, isCircle = false) => {
+		const list = getters.getChatDetail(targetId, isCircle)
+		return list.find(item => item.msg && item.msg.id === msgId)
+	},
+
+	getLastSendMsg: (state, getters) => (targetId, userId, isCircle = false) => {
+		const list = getters.getChatDetail(targetId, isCircle)
+		return list.filter(item => item.msg && item.msg.userinfo && item.msg.userinfo.uid === userId).pop()
+	},
+
+	getUnreadMsgs: (state, getters) => (targetId, lastReadMsgId, isCircle = false) => {
+		const list = getters.getChatDetail(targetId, isCircle)
+		return list.filter(item => item.msg && item.msg.id > lastReadMsgId)
+	},
+
+	isTyping: (state) => (userId) => {
+		const typing = state.typingUsers[userId]
+		if (!typing) return false
+		const now = Date.now()
+		return (now - typing.timestamp) < 5000
+	}
+}
 
 const mutations = {
 	setIsOpen(state, isOpen) {
@@ -82,13 +136,30 @@ const mutations = {
 		state.CurrentToCircle.circleType = circleType
 		state.CurrentToCircle.notice = notice
 		state.CurrentToCircle.userId = userId
+	},
+	setTypingUser(state, { userId, username, isTyping }) {
+		if (isTyping) {
+			state.typingUsers[userId] = {
+				userId,
+				username,
+				timestamp: Date.now()
+			}
+			state.currentTypingUser = { userId, username }
+		} else {
+			delete state.typingUsers[userId]
+			if (state.currentTypingUser && state.currentTypingUser.userId === userId) {
+				const typingUsers = Object.values(state.typingUsers)
+				state.currentTypingUser = typingUsers.length > 0 ? typingUsers[0] : null
+			}
+		}
+	},
+	setLastReadMsgId(state, msgId) {
+		state.lastReadMsgId = msgId
 	}
 }
 
 const actions = {
 	async init({ dispatch }) {
-		// await dispatch('getOldChatList', 0)
-		// await dispatch('getNoReadNum')
 		await dispatch('createWebSocket')
 	},
 
@@ -115,24 +186,18 @@ const actions = {
 	},
 
 	socketInit({ state: { SocketTask, toClose }, commit, dispatch }) {
-		// 取消强制关闭连接
 		if (toClose) commit('setToClose', false)
 
-		// 监听开启
 		SocketTask.onOpen(() => {
 			console.log('开启')
-			//心跳检测重置
 			dispatch('heartCheck')
 		})
-		// 监听信息
 		dispatch('message')
-		// 监听关闭
 		SocketTask.onClose(() => {
 			console.log('关闭')
 			commit('setSocketTask', false)
 			dispatch('reconnect')
 		})
-		// 监听错误
 		SocketTask.onError((e) => {
 			console.log('发生错误', e)
 			commit('setSocketTask', false)
@@ -147,7 +212,6 @@ const actions = {
 	}) {
 		if (lockReconnect || toClose) return
 		commit('setLockReconnect', true)
-		//没连接上会一直重连，设置延迟避免请求过多
 		reconnectTimer && clearTimeout(reconnectTimer)
 		commit(
 			'setReconnectTimer',
@@ -165,7 +229,6 @@ const actions = {
 		commit(
 			'setClientTimer',
 			setTimeout(() => {
-				//这里发送一个心跳，后端收到后，返回一个心跳消息
 				console.log('发送心跳')
 				SocketTask.send({
 					data: JSON.stringify({
@@ -177,7 +240,6 @@ const actions = {
 					success: () => console.log('发送心跳成功'),
 					fail: (e) => console.log('发送心跳失败', e)
 				})
-				// 关闭连接
 				commit(
 					'setServerTimer',
 					setTimeout(() => {
@@ -192,7 +254,6 @@ const actions = {
 		)
 	},
 
-	// 强制关闭连接
 	close({ state: { SocketTask }, commit }) {
 		if (SocketTask) {
 			SocketTask.close()
@@ -201,43 +262,45 @@ const actions = {
 		}
 	},
 
-	message({ dispatch, state: { SocketTask, CurrentToUser, CurrentToCircle } }) {
+	message({ dispatch, state: { SocketTask, CurrentToUser, CurrentToCircle }, rootGetters }) {
 		SocketTask.onMessage((e) => {
-			// 当前连接正常, 发送心跳检测
 			dispatch('heartCheck')
 
 			const res = JSON.parse(e.data)
-			// 获取总未读数,并且渲染到tabBar的badge
 			initTabBarBadge()
-			// 获取未读信息
 			dispatch('getChatMessages')
 
-			// 私聊
 			if (res.type === receiveOneType) {
-				// 全局通知接口
 				uni.$emit('UserChat', res)
-				// 更新chatList（将当前会话置顶，修改chatList中当前会话的data和time显示）
 				dispatch('updateChatList', { res })
-				// 存储到 chatDetail
-				// dispatch('updateChatDetail', { res })
-				// 总未读数+1，修改tabBar信息数
+				dispatch('updateChatDetail', { res })
 				if (CurrentToUser.userId !== res.body.userId) {
 					updateNoReadNum({ type: 'add' })
 				}
 			} else if (res.type === receiveCircleType) {
 				uni.$emit('UserChat', res)
 				dispatch('updateChatList', { res, isCircle: true })
-				// dispatch('updateChatDetail', { res, isCircle: true })
+				dispatch('updateChatDetail', { res, isCircle: true })
 				if (CurrentToCircle.circleId !== res.body.circleId) {
 					updateNoReadNum({ type: 'add' })
 				}
+			} else if (res.type === receiveReadReceiptType) {
+				uni.$emit('ReadReceipt', res)
+				dispatch('handleReadReceipt', res)
+			} else if (res.type === receiveRecallMsgType) {
+				uni.$emit('RecallMessage', res)
+				dispatch('handleRecallMessage', res)
+			} else if (res.type === receiveEditMsgType) {
+				uni.$emit('EditMessage', res)
+				dispatch('handleEditMessage', res)
+			} else if (res.type === receiveTypingType) {
+				uni.$emit('TypingStatus', res)
+				dispatch('handleTypingStatus', res)
 			}
 		})
 	},
 
-	// 发送消息
 	send({ dispatch, rootGetters, state: { SocketTask, isCircle } }, res) {
-		// 发送的格式
 		let data
 		if (isCircle) {
 			data = {
@@ -257,21 +320,49 @@ const actions = {
 			}
 		}
 		const sendData = chatFormat(res, { type: 'send', isCircle }, data)
+		
+		if (res.msg) {
+			res.msg.status = MSG_STATUS_SENDING
+			dispatch('updateChatDetail', { 
+				res: sendData, 
+				isSend: true, 
+				isCircle,
+				originalMsg: res
+			})
+		}
+
 		try {
-			// 发送到服务器
 			SocketTask.send({
 				data: JSON.stringify(sendData),
+				success: () => {
+					console.log('发送成功')
+					if (res.msg) {
+						res.msg.status = MSG_STATUS_SENT
+						dispatch('updateMsgStatus', {
+							msgId: res.msg.id,
+							status: MSG_STATUS_SENT,
+							targetId: isCircle ? state.CurrentToCircle.circleId : state.CurrentToUser.userId,
+							isCircle
+						})
+					}
+				},
 				fail: (e) => {
 					uni.showToast({
 						title: '发送失败',
 						icon: 'none'
 					})
 					console.log('发送失败', e)
+					if (res.msg) {
+						res.msg.status = MSG_STATUS_FAILED
+						dispatch('updateMsgStatus', {
+							msgId: res.msg.id,
+							status: MSG_STATUS_FAILED,
+							targetId: isCircle ? state.CurrentToCircle.circleId : state.CurrentToUser.userId,
+							isCircle
+						})
+					}
 				}
 			})
-			// 存储到chatDetail
-			// dispatch('updateChatDetail', { res: sendData, isSend: true, isCircle })
-			// 存储到chatList（将当前会话置顶，修改chatList中当前会话的data和time显示）
 			dispatch('updateChatList', { res: sendData, isSend: true, isCircle })
 		} catch (error) {
 			uni.showToast({
@@ -279,47 +370,264 @@ const actions = {
 				icon: 'none'
 			})
 			console.log(error)
+			if (res.msg) {
+				res.msg.status = MSG_STATUS_FAILED
+			}
 		}
+	},
+
+	sendReadReceipt({ state: { SocketTask, isCircle, CurrentToUser, CurrentToCircle }, rootGetters }, { msgId, targetId }) {
+		const myUserId = rootGetters['user/userId']
+		const data = {
+			type: readReceiptType,
+			body: {
+				msgId,
+				userId: myUserId,
+				targetId,
+				isCircle,
+				toUser: isCircle ? CurrentToCircle.circleId : CurrentToUser.userId
+			}
+		}
+
+		try {
+			SocketTask.send({
+				data: JSON.stringify(data),
+				success: () => console.log('发送已读回执成功'),
+				fail: (e) => console.log('发送已读回执失败', e)
+			})
+		} catch (e) {
+			console.log('发送已读回执异常', e)
+		}
+	},
+
+	handleReadReceipt({ state, getters }, res) {
+		const { msgId, userId, isCircle, targetId } = res.body
+		const list = getters.getChatDetail(targetId, isCircle)
+		const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+		if (index !== -1) {
+			list[index].msg.status = MSG_STATUS_READ
+			const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+			localStore.set(key, list)
+			uni.$emit('MsgStatusUpdated', { msgId, status: MSG_STATUS_READ })
+		}
+	},
+
+	sendRecallMessage({ state: { SocketTask, isCircle, CurrentToUser, CurrentToCircle }, rootGetters, getters }, { msgId, targetId }) {
+		const myUserId = rootGetters['user/userId']
+		const msg = getters.getMsgById(targetId, msgId, isCircle)
+		
+		if (!msg || !canRecallMessage(msg)) {
+			uni.showToast({
+				title: '无法撤回该消息',
+				icon: 'none'
+			})
+			return false
+		}
+
+		const data = {
+			type: recallMsgType,
+			body: {
+				msgId,
+				userId: myUserId,
+				targetId,
+				isCircle,
+				toUser: isCircle ? CurrentToCircle.circleId : CurrentToUser.userId
+			}
+		}
+
+		try {
+			SocketTask.send({
+				data: JSON.stringify(data),
+				success: () => {
+					console.log('发送撤回消息成功')
+					const recalledMsg = createRecallMessage(msg)
+					const list = getters.getChatDetail(targetId, isCircle)
+					const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+					if (index !== -1) {
+						list[index] = recalledMsg
+						const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+						localStore.set(key, list)
+						uni.$emit('MsgRecalled', { msgId, targetId, isCircle })
+					}
+				},
+				fail: (e) => {
+					console.log('发送撤回消息失败', e)
+					uni.showToast({
+						title: '撤回失败',
+						icon: 'none'
+					})
+				}
+			})
+			return true
+		} catch (e) {
+			console.log('发送撤回消息异常', e)
+			return false
+		}
+	},
+
+	handleRecallMessage({ state, getters }, res) {
+		const { msgId, targetId, isCircle } = res.body
+		const msg = getters.getMsgById(targetId, msgId, isCircle)
+		if (msg) {
+			const recalledMsg = createRecallMessage(msg)
+			const list = getters.getChatDetail(targetId, isCircle)
+			const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+			if (index !== -1) {
+				list[index] = recalledMsg
+				const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+				localStore.set(key, list)
+				uni.$emit('MsgRecalled', { msgId, targetId, isCircle })
+			}
+		}
+	},
+
+	sendEditMessage({ state: { SocketTask, isCircle, CurrentToUser, CurrentToCircle }, rootGetters, getters }, { msgId, targetId, newContent }) {
+		const myUserId = rootGetters['user/userId']
+		const msg = getters.getMsgById(targetId, msgId, isCircle)
+		
+		if (!msg || msg.msg.isRecalled) {
+			uni.showToast({
+				title: '无法编辑该消息',
+				icon: 'none'
+			})
+			return false
+		}
+
+		const data = {
+			type: editMsgType,
+			body: {
+				msgId,
+				userId: myUserId,
+				targetId,
+				isCircle,
+				toUser: isCircle ? CurrentToCircle.circleId : CurrentToUser.userId,
+				newContent: { text: newContent }
+			}
+		}
+
+		try {
+			SocketTask.send({
+				data: JSON.stringify(data),
+				success: () => {
+					console.log('发送编辑消息成功')
+					const editedMsg = createEditMessage(msg, newContent)
+					const list = getters.getChatDetail(targetId, isCircle)
+					const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+					if (index !== -1) {
+						list[index] = editedMsg
+						const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+						localStore.set(key, list)
+						uni.$emit('MsgEdited', { msgId, targetId, isCircle, newContent })
+					}
+				},
+				fail: (e) => {
+					console.log('发送编辑消息失败', e)
+					uni.showToast({
+						title: '编辑失败',
+						icon: 'none'
+					})
+				}
+			})
+			return true
+		} catch (e) {
+			console.log('发送编辑消息异常', e)
+			return false
+		}
+	},
+
+	handleEditMessage({ state, getters }, res) {
+		const { msgId, targetId, isCircle, newContent } = res.body
+		const msg = getters.getMsgById(targetId, msgId, isCircle)
+		if (msg && !msg.msg.isRecalled) {
+			const editedMsg = createEditMessage(msg, newContent.text)
+			const list = getters.getChatDetail(targetId, isCircle)
+			const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+			if (index !== -1) {
+				list[index] = editedMsg
+				const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+				localStore.set(key, list)
+				uni.$emit('MsgEdited', { msgId, targetId, isCircle, newContent })
+			}
+		}
+	},
+
+	sendTypingStatus({ state: { SocketTask, isCircle, CurrentToUser, CurrentToCircle }, rootGetters }, { isTyping }) {
+		const myUserId = rootGetters['user/userId']
+		const myUsername = rootGetters['user/username']
+		const data = {
+			type: typingType,
+			body: {
+				userId: myUserId,
+				username: myUsername,
+				isTyping,
+				isCircle,
+				toUser: isCircle ? CurrentToCircle.circleId : CurrentToUser.userId
+			}
+		}
+
+		try {
+			SocketTask.send({
+				data: JSON.stringify(data),
+				success: () => console.log('发送输入状态成功'),
+				fail: (e) => console.log('发送输入状态失败', e)
+			})
+		} catch (e) {
+			console.log('发送输入状态异常', e)
+		}
+	},
+
+	handleTypingStatus({ commit }, res) {
+		const { userId, username, isTyping } = res.body
+		commit('setTypingUser', { userId, username, isTyping })
 	},
 
 	getChatMessages() {},
 
-	updateChatDetail({ state }, { res, isSend = false, isCircle = false }) {
+	updateChatDetail({ state, getters }, { res, isSend = false, isCircle = false, originalMsg = null }) {
 		let chatDetail = []
-		let circleId, userId
+		let targetId
 		if (isCircle) {
-			circleId = isSend ? state.CurrentToCircle.circleId : res.body.circleId
-			// 获取旧数据（ chatDetail_[聊天对象id] ）
-			chatDetail = localStore.get('chatDetail_' + circleId) || []
+			targetId = isSend ? state.CurrentToCircle.circleId : res.body?.circleId
+			if (!targetId) return
+			chatDetail = localStore.get(msgDetailName + 'circle_' + targetId) || []
 		} else {
-			userId = isSend ? state.CurrentToUser.userId : res.body.userId
-			chatDetail = localStore.get('chatDetail_' + userId) || []
+			targetId = isSend ? state.CurrentToUser.userId : res.body?.userId
+			if (!targetId) return
+			chatDetail = localStore.get(msgDetailName + 'user_' + targetId) || []
 		}
-		let list = []
-		if (chatDetail.length > 0) list = chatDetail
 
-		// 追加
-		list?.push(
-			chatFormat(res, {
+		let list = chatDetail.length > 0 ? [...chatDetail] : []
+
+		let newMsg
+		if (originalMsg) {
+			newMsg = originalMsg
+		} else {
+			newMsg = chatFormat(res, {
 				type: 'chatDetail',
 				oldData: list,
 				isCircle
 			})
-		)
-		// 截取10个数据
-		let newList = []
-		if (list.length > 10) newList = list.slice(-10)
-		// 存储
-		if (isCircle) {
-			localStore.set(
-				'chatDetail_' + circleId,
-				newList.length > 0 ? newList : list
-			)
-		} else {
-			localStore.set(
-				'chatDetail_' + userId,
-				newList.length > 0 ? newList : list
-			)
+			if (newMsg && newMsg.msg) {
+				newMsg.msg.status = MSG_STATUS_SENT
+			}
+		}
+
+		if (newMsg) {
+			list.push(newMsg)
+		}
+
+		const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+		localStore.set(key, list)
+	},
+
+	updateMsgStatus({ getters }, { msgId, status, targetId, isCircle = false }) {
+		const list = getters.getChatDetail(targetId, isCircle)
+		const index = list.findIndex(item => item.msg && item.msg.id === msgId)
+		if (index !== -1) {
+			list[index].msg.status = status
+			const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+			localStore.set(key, list)
+			uni.$emit('MsgStatusUpdated', { msgId, status })
 		}
 	},
 
@@ -327,15 +635,11 @@ const actions = {
 		{ rootGetters, state },
 		{ res, isSend = false, isCircle = false }
 	) {
-		// 获取旧数据
 		let chatList = localStore.get(chatListName) || []
 		if (isSend) {
-			// 发送圈聊消息
 			if (isCircle) {
 				const { circleId, userId, content, createTime } = res.body
-				// 判断是否已存在该会话，存在：将当前会话置顶；不存在：追加至头部
 				const index = chatList?.findIndex((item) => item?.circleId == circleId)
-				// 不存在
 				if (index === -1) {
 					const user = {
 						userId
@@ -343,7 +647,6 @@ const actions = {
 					let obj = chatFormat(res, { type: 'chatList', isCircle }, user)
 					chatList.unshift(obj)
 				} else {
-					// 存在：将当前会话置顶,修改chatList中当前会话的data和time显示
 					let item = chatList[index]
 					item.data = formatMsg(res.body.type, {
 						content,
@@ -352,17 +655,12 @@ const actions = {
 					})
 					item.time = createTime
 
-					// 删除数组中这个元素
 					chatList.splice(index, 1)
-					// 置顶
 					chatList.unshift(item)
 				}
 			} else {
-				// 发送私聊消息
 				const { userId, toUser, content, createTime } = res.body
-				// 判断是否已存在该会话，存在：将当前会话置顶；不存在：追加至头部
 				const index = chatList?.findIndex((item) => item.userId == toUser)
-				// 不存在
 				if (index === -1) {
 					const user = {
 						userId,
@@ -373,34 +671,26 @@ const actions = {
 					let obj = chatFormat(res, { type: 'chatList' }, user)
 					chatList.unshift(obj)
 				} else {
-					// 存在：将当前会话置顶,修改chatList中当前会话的data和time显示
 					let item = chatList[index]
 					item.data = formatMsg(res.body.type, { content })
 					item.time = createTime
 
-					// 删除数组中这个元素
 					chatList.splice(index, 1)
-					// 置顶
 					chatList.unshift(item)
 				}
 			}
 		} else {
-			// 接收圈聊消息
 			if (isCircle) {
 				const { circleId, userId, username, content, createTime } = res.body
-				// 判断是否已存在该会话，存在：将当前会话置顶；不存在：追加至头部
 				const index = chatList?.findIndex((item) => item?.circleId == circleId)
-				// 不存在
 				if (index === -1) {
 					const user = {
 						userId: rootGetters['user/userId']
 					}
 					let obj = chatFormat(res, { type: 'chatList', isCircle }, user)
-					// 未读数加 1
 					obj.noReadNum = 1
 					chatList.unshift(obj)
 				} else {
-					// 存在：将当前会话置顶,修改chatList中当前会话的data和time显示
 					let item = chatList[index]
 					item.data = formatMsg(res.body.type, {
 						username,
@@ -408,61 +698,46 @@ const actions = {
 						isCircle
 					})
 					item.time = createTime
-					// 当前聊天对象不是该id，未读数+1（排除本人发送消息）
 					if (
 						userId !== rootGetters['user/userId'] &&
 						state.CurrentToCircle.circleId !== item.circleId
 					) {
-						// 未读数加 1
 						item.noReadNum++
 					}
 
-					// 删除数组中这个元素
 					chatList.splice(index, 1)
-					// 置顶
 					chatList.unshift(item)
 				}
 			} else {
-				// 接收私聊消息
 				const { userId, content, createTime } = res.body
-				// 判断是否已存在该会话，存在：将当前会话置顶；不存在：追加至头部
 				const index = chatList?.findIndex((item) => item.userId == userId)
-				// 不存在
 				if (index === -1) {
 					const user = {
 						userId: rootGetters['user/userId']
 					}
 					let obj = chatFormat(res, { type: 'chatList' }, user)
-					// 未读数加 1
 					obj.noReadNum = 1
 					chatList.unshift(obj)
 				} else {
-					// 存在：将当前会话置顶,修改chatList中当前会话的data和time显示
 					let item = chatList[index]
 					item.data = formatMsg(res.body.type, { content })
 					item.time = createTime
-					// 当前聊天对象不是该id，未读数+1（排除本人发送消息）
 					if (
 						userId !== rootGetters['user/userId'] &&
 						state.CurrentToUser.userId !== item.userId
 					) {
-						// 未读数加 1
 						item.noReadNum++
 					}
 
-					// 删除数组中这个元素
 					chatList.splice(index, 1)
-					// 置顶
 					chatList.unshift(item)
 				}
 			}
 		}
 
-		// 存储到本地
 		localStore.set(chatListName, chatList)
 	},
 
-	// 获取历史聊天列表
 	async getOldChatList({}, type) {
 		const list = await getOldChatList(type)
 		const chatList = chatListFormat(list)
@@ -486,6 +761,11 @@ const actions = {
 
 	async readMsg({}, data) {
 		await readMsg(data)
+	},
+
+	clearChatDetail({ state }, { targetId, isCircle = false }) {
+		const key = isCircle ? msgDetailName + 'circle_' + targetId : msgDetailName + 'user_' + targetId
+		localStore.remove(key)
 	}
 }
 
