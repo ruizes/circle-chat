@@ -62,8 +62,16 @@
               'text-red': item.circleType === '紧急圈'
             }"
           >
-            <view class="text-cut">
+            <view class="text-cut flex align-center">
               <text>{{ item.userId ? item.username : item.circleName }}</text>
+              <fire-person
+                v-if="item.userId && getFirePersonStatus(item.userId).consecutiveDays > 0"
+                :consecutive-days="getFirePersonStatus(item.userId).consecutiveDays"
+                :experience="getFirePersonStatus(item.userId).experience"
+                :is-active="getFirePersonStatus(item.userId).isActive"
+                :show-info="false"
+                size="small"
+              ></fire-person>
             </view>
           </view>
           <view class="text-gray text-sm flex">
@@ -159,8 +167,12 @@ import localStore from '@/helpers/localStore.js'
 import { toFirst } from '@/helpers/utils.js'
 import { chatFormat, formatMsg } from '@/helpers/chat.js'
 import { mapGetters, mapState } from 'vuex'
+import firePerson from '@/components/fire-person/fire-person.vue'
 
 export default {
+  components: {
+    firePerson
+  },
   data() {
     return {
       options: [
@@ -237,6 +249,7 @@ export default {
     ...mapGetters('user', ['userId', 'personinfo', 'isInit']),
     ...mapGetters('circle', ['circleInfo']),
     ...mapState('chat', ['CurrentToUser']),
+    ...mapGetters('firePerson', ['getFirePersonByUserId']),
     to_search_style() {
       const style = `position: fixed; left: 160rpx; top: 80rpx;`
       return style
@@ -454,6 +467,15 @@ export default {
   },
 
   methods: {
+    getFirePersonStatus(userId) {
+      const status = this.getFirePersonByUserId(userId)
+      return status || {
+        consecutiveDays: 0,
+        experience: 0,
+        isActive: false
+      }
+    },
+
     formatKey(item) {
       return item.userId ?? item.circleId
     },
