@@ -6,7 +6,15 @@ import {
 	sendCircleType,
 	textType,
 	imgType,
-	voiceType
+	voiceType,
+	recallType,
+	editType,
+	quoteType,
+	MSG_STATUS_SENDING,
+	MSG_STATUS_SENT,
+	MSG_STATUS_READ,
+	MSG_STATUS_FAILED,
+	recallTimeLimit
 } from '@/config/config.js'
 import localStore from '@/helpers/localStore.js'
 import Time from '@/helpers/time.js'
@@ -223,8 +231,143 @@ export function formatMsg(type, options = { isCircle: false, isMe: false }) {
 		data = '[图片]'
 	} else if (type === voiceType) {
 		data = '[语音]'
+	} else if (type === recallType) {
+		data = '撤回了一条消息'
+	} else if (type === editType) {
+		data = options.content.text.replace(/\n/g, ' ') + '(已编辑)'
 	}
 
 	if (options.isCircle && !options.isMe) data = options.username + '：' + data
 	return data
+}
+
+export function generateMsgId() {
+	return Date.now() + Math.random().toString(36).substr(2, 9)
+}
+
+export function canRecallMessage(msg) {
+	if (!msg || !msg.msg) return false
+	if (msg.msg.isRecalled) return false
+	const now = Date.now()
+	const sendTime = msg.msg.time
+	return (now - sendTime) < recallTimeLimit
+}
+
+export function getRecallRemainingTime(msg) {
+	if (!msg || !msg.msg) return 0
+	const now = Date.now()
+	const sendTime = msg.msg.time
+	const remaining = recallTimeLimit - (now - sendTime)
+	return Math.max(0, remaining)
+}
+
+export function createRecallMessage(msg) {
+	if (!msg || !msg.msg) return null
+	return {
+		type: 'system',
+		msg: {
+			id: msg.msg.id,
+			type: recallType,
+			showTime: false,
+			time: Date.now(),
+			userinfo: msg.msg.userinfo,
+			content: {
+				text: '撤回了一条消息',
+				originalMsgId: msg.msg.id
+			},
+			isRecalled: true
+		}
+	}
+}
+
+export function createEditMessage(msg, newContent) {
+	if (!msg || !msg.msg) return null
+	return {
+		type: 'user',
+		msg: {
+			id: msg.msg.id,
+			type: editType,
+			showTime: msg.msg.showTime,
+			time: Date.now(),
+			originalTime: msg.msg.time,
+			userinfo: msg.msg.userinfo,
+			content: {
+				text: newContent,
+				originalText: msg.msg.content.text
+			},
+			isEdited: true,
+			status: MSG_STATUS_SENT
+		}
+	}
+}
+
+export function createQuoteMessage(quoteMsg, newContent, userinfo) {
+	return {
+		type: 'user',
+		msg: {
+			id: generateMsgId(),
+			type: quoteType,
+			showTime: true,
+			time: Date.now(),
+			userinfo: userinfo,
+			content: {
+				text: newContent
+			},
+			quote: {
+				msgId: quoteMsg.msg.id,
+				type: quoteMsg.msg.type,
+				userinfo: quoteMsg.msg.userinfo,
+				content: formatQuoteContent(quoteMsg.msg)
+			},
+			status: MSG_STATUS_SENDING
+		}
+	}
+}
+
+function formatQuoteContent(msg) {
+	if (!msg || !msg.content) return ''
+	const type = msg.type
+	if (type === textType || type === editType) {
+		return msg.content.text || ''
+	} else if (type === imgType) {
+		return '[图片]'
+	} else if (type === voiceType) {
+		return '[语音]'
+	} else if (type === quoteType) {
+		return msg.content.text || ''
+	}
+	return ''
+}
+
+export function formatMsgWithQuote(type, options = { isCircle: false, isMe: false }) {
+	let data = formatMsg(type, options)
+	if (options.quote) {
+		const quoteUser = options.quote.userinfo?.username || '某人'
+		const quoteContent = options.quote.content?.substring(0, 20) || ''
+		data = `[回复 ${quoteUser}: ${quoteContent}] ${data}`
+	}
+	return data
+}
+
+export function updateMsgStatus(msg, status) {
+	if (!msg || !msg.msg) return msg
+	return {
+		...msg,
+		msg: {
+			...msg.msg,
+			status: status
+		}
+	}
+}
+
+export function markMsgAsRead(msg) {
+	return updateMsgStatus(msg, MSG_STATUS_READ)
+}
+
+export function markMsgAsSent(msg) {
+	return updateMsgStatus(msg, MSG_STATUS_SENT)
+}
+
+export function markMsgAsFailed(msg) {
+	return updateMsgStatus(msg, MSG_STATUS_FAILED)
 }

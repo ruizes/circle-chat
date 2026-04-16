@@ -373,17 +373,31 @@
 <script>
 import localStore from '@/helpers/localStore.js'
 import Time from '@/helpers/time.js'
-import { chatFormat, chatDetailFormat } from '@/helpers/chat.js'
-// import { cloneLoop } from '@/helpers/utils.js'
-// import * as _ from '@/utils/lodash/lodash.js'
+import {
+  chatFormat,
+  chatDetailFormat,
+  canRecallMessage,
+  textType,
+  imgType,
+  voiceType,
+  recallType,
+  editType,
+  quoteType,
+  MSG_STATUS_SENDING,
+  MSG_STATUS_SENT,
+  MSG_STATUS_READ,
+  MSG_STATUS_FAILED
+} from '@/helpers/chat.js'
 import { mapGetters, mapState } from 'vuex'
-import { emojiUrl, receiveOneType, receiveCircleType } from '@/config/config.js'
+import { emojiUrl, receiveOneType, receiveCircleType, recallTimeLimit } from '@/config/config.js'
 import { getOldChatDetailPrivate, getOldChatDetailCircle } from '@/api/chat.js'
 import firePerson from '@/components/fire-person/fire-person.vue'
+import messageActions from '@/components/message-actions/message-actions.vue'
 
 export default {
   components: {
-    firePerson
+    firePerson,
+    messageActions
   },
   data() {
     return {
@@ -702,16 +716,32 @@ export default {
           { em: '👻' },
           { em: '👽' }
         ]
-      ]
+      ],
+      // 消息操作菜单
+      showActionsMenu: false,
+      actionMenuMessage: null,
+      actionMenuPosition: { x: 0, y: 0 },
+      windowWidth: 750,
+      // 引用回复
+      quoteMessage: null,
+      // 编辑消息
+      editingMessage: null,
+      // 输入状态
+      typingTimer: null,
+      isTyping: false,
+      // 对方输入状态
+      otherTyping: false,
+      otherTypingUser: null
     }
   },
 
   computed: {
     ...mapState(['imageUrl', 'uploadUrl']),
     ...mapGetters('user', ['userId', 'username', 'avatar', 'personinfo']),
-    ...mapState('chat', ['CurrentToUser', 'CurrentToCircle', 'isCircle']),
+    ...mapState('chat', ['CurrentToUser', 'CurrentToCircle', 'isCircle', 'typingUsers', 'currentTypingUser']),
     ...mapGetters('circle', ['circleInfo', 'urgent']),
     ...mapGetters('firePerson', ['getFirePersonByUserId', 'isFirePersonActive', 'getFirePersonExp', 'getConsecutiveDays']),
+    ...mapGetters('chat', ['getChatDetail', 'getMsgById', 'isTyping']),
     style() {
       const CustomBar = this.CustomBar
       const style = `padding-top:${CustomBar}px;`
@@ -719,6 +749,36 @@ export default {
     },
     hasUrgent() {
       return Object.keys(this.urgent).length > 0 && !this.urgent.handle
+    },
+    targetId() {
+      return this.isCircle ? this.CurrentToCircle.circleId : this.CurrentToUser.userId
+    },
+    showQuotePreview() {
+      return this.quoteMessage !== null
+    },
+    quotePreviewText() {
+      if (!this.quoteMessage || !this.quoteMessage.msg) return ''
+      const msg = this.quoteMessage.msg
+      const type = msg.type
+      let text = ''
+      if (type === textType || type === editType) {
+        text = msg.content?.text || ''
+      } else if (type === imgType) {
+        text = '[图片]'
+      } else if (type === voiceType) {
+        text = '[语音]'
+      } else if (type === quoteType) {
+        text = msg.content?.text || ''
+      }
+      return text.length > 20 ? text.substring(0, 20) + '...' : text
+    },
+    isOtherTyping() {
+      if (!this.currentTypingUser) return false
+      const userId = this.currentTypingUser.userId
+      return userId && userId !== this.userId
+    },
+    otherTypingName() {
+      return this.currentTypingUser?.username || '对方'
     }
   },
 
@@ -747,21 +807,55 @@ export default {
           oldData: this.msgList,
           isCircle: this.isCircle
         })
-        /*
-        msg.msg.content = this.setPicSize(msg.msg.content)
-        this.msgImgList?.push(msg.msg.content.url)
-        this.msgList?.push(msg)
-        // 滚动到底
-        this.$nextTick(() => {
-          this.scrollToView = 'msg' + msg.msg.id
-				})
-				 */
         this.screenMsg(msg)
+      }
+    })
+
+    // 监听消息状态更新
+    uni.$on('MsgStatusUpdated', (data) => {
+      const { msgId, status } = data
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.status = status
+      }
+    })
+
+    // 监听消息撤回
+    uni.$on('MsgRecalled', (data) => {
+      const { msgId, targetId, isCircle } = data
+      if (targetId !== this.targetId || isCircle !== this.isCircle) return
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.isRecalled = true
+        this.msgList[index].msg.type = recallType
+        this.msgList[index].msg.content = { text: '撤回了一条消息' }
+      }
+    })
+
+    // 监听消息编辑
+    uni.$on('MsgEdited', (data) => {
+      const { msgId, targetId, isCircle, newContent } = data
+      if (targetId !== this.targetId || isCircle !== this.isCircle) return
+      const index = this.msgList.findIndex(item => item.msg && item.msg.id === msgId)
+      if (index !== -1) {
+        this.msgList[index].msg.isEdited = true
+        if (this.msgList[index].msg.content) {
+          this.msgList[index].msg.content.originalText = this.msgList[index].msg.content.text
+          this.msgList[index].msg.content.text = newContent
+        }
       }
     })
   },
 
   async onLoad(options) {
+    // 初始化窗口宽度
+    try {
+      const systemInfo = uni.getSystemInfoSync()
+      this.windowWidth = systemInfo.screenWidth * 2
+    } catch (e) {
+      this.windowWidth = 750
+    }
+
     // this.showLoading = true //开启 loading 动画
     if (options.personInfo) {
       const personInfo = JSON.parse(decodeURIComponent(options.personInfo))
