@@ -146,8 +146,13 @@
           <block v-if="row.type == 'system'">
             <view class="system">
               <!-- 文字消息 -->
-              <view v-if="row.msg.type == 'text'" class="text">
+              <view v-if="row.msg.type == 'text' && !row.msg.isRecalled" class="text">
                 {{ row.msg.content.text }}
+              </view>
+              <!-- 撤回消息 -->
+              <view v-if="row.msg.type == 'recall' || row.msg.isRecalled" class="text recall-msg">
+                <text class="recall-icon">↩️</text>
+                <text>{{ row.msg.content?.text || '撤回了一条消息' }}</text>
               </view>
             </view>
           </block>
@@ -160,13 +165,36 @@
               style="width: 100%"
               >{{ formatTime(row.msg.time) }}</view
             >
-            <!-- 自己发出的消息 -->
-            <view class="my" v-if="row.msg.userinfo.uid == myuid">
-              <!-- 左-消息 -->
+            <!-- 自己发出的消息（未撤回） -->
+            <view 
+              class="my" 
+              v-if="row.msg.userinfo.uid == myuid && !row.msg.isRecalled"
+              @longpress="showMsgActions(row, $event)"
+            >
+              <!-- 左-消息和状态 -->
               <view class="left">
+                <!-- 引用回复显示 -->
+                <view v-if="row.msg.quote" class="quote-preview my-quote">
+                  <view class="quote-header">
+                    <text class="quote-username">回复 {{ row.msg.quote.userinfo?.username || '某人' }}</text>
+                  </view>
+                  <view class="quote-content">
+                    <text class="quote-text">{{ row.msg.quote.content || '' }}</text>
+                  </view>
+                </view>
+                
                 <!-- 文字消息 -->
                 <view
-                  v-if="row.msg.type == 'text'"
+                  v-if="(row.msg.type == 'text' || row.msg.type == 'edit')"
+                  class="bubble"
+                  style="white-space: pre-wrap"
+                >
+                  <rich-text :nodes="row.msg.content.text"></rich-text>
+                  <text v-if="row.msg.isEdited" class="edit-mark">(已编辑)</text>
+                </view>
+                <!-- 引用文字消息 -->
+                <view
+                  v-if="row.msg.type == 'quote'"
                   class="bubble"
                   style="white-space: pre-wrap"
                 >
@@ -196,14 +224,51 @@
                     ><u-loading slot="loading"></u-loading
                   ></u-image>
                 </view>
+                
+                <!-- 消息状态显示 -->
+                <view class="msg-status">
+                  <!-- 发送中 -->
+                  <view v-if="row.msg.status === 'sending'" class="status-icon sending">
+                    <text class="status-text">发送中</text>
+                  </view>
+                  <!-- 已发送 -->
+                  <view v-if="row.msg.status === 'sent'" class="status-icon sent">
+                    <text class="status-text">✓</text>
+                  </view>
+                  <!-- 已读 -->
+                  <view v-if="row.msg.status === 'read'" class="status-icon read">
+                    <text class="status-text">✓✓</text>
+                  </view>
+                  <!-- 发送失败 -->
+                  <view v-if="row.msg.status === 'failed'" class="status-icon failed">
+                    <text class="status-text">!</text>
+                  </view>
+                </view>
               </view>
               <!-- 右-头像 -->
               <view class="right" @tap="toPersonInfo(myuid)">
                 <image :src="row.msg.userinfo.face"></image>
               </view>
             </view>
-            <!-- 别人发出的消息 -->
-            <view class="other" v-if="row.msg.userinfo.uid != myuid">
+            
+            <!-- 自己撤回的消息 -->
+            <view 
+              class="my recalled" 
+              v-if="row.msg.userinfo.uid == myuid && row.msg.isRecalled"
+            >
+              <view class="system">
+                <view class="text recall-msg">
+                  <text class="recall-icon">↩️</text>
+                  <text>{{ row.msg.content?.text || '你撤回了一条消息' }}</text>
+                </view>
+              </view>
+            </view>
+            <!-- 别人发出的消息（未撤回） -->
+            <view 
+              class="other" 
+              v-if="row.msg.userinfo.uid != myuid && !row.msg.isRecalled"
+              @longpress="showMsgActions(row, $event)"
+            >
               <!-- 左-头像 -->
               <view class="left" @tap="toPersonInfo(row.msg.userinfo.uid)">
                 <image :src="row.msg.userinfo.face"></image>
@@ -219,8 +284,27 @@
                   <view class="name">{{ row.msg.userinfo.username }}</view>
                   <!-- <view class="time">{{ formatTime(row.msg.time) }}</view> -->
                 </view>
+                
+                <!-- 引用回复显示 -->
+                <view v-if="row.msg.quote" class="quote-preview other-quote">
+                  <view class="quote-header">
+                    <text class="quote-username">回复 {{ row.msg.quote.userinfo?.username || '某人' }}</text>
+                  </view>
+                  <view class="quote-content">
+                    <text class="quote-text">{{ row.msg.quote.content || '' }}</text>
+                  </view>
+                </view>
+                
                 <!-- 文字消息 -->
-                <view v-if="row.msg.type == 'text'" class="bubble">
+                <view v-if="(row.msg.type == 'text' || row.msg.type == 'edit')" class="bubble">
+                  <rich-text
+                    :nodes="row.msg.content.text"
+                    style="white-space: pre-wrap"
+                  ></rich-text>
+                  <text v-if="row.msg.isEdited" class="edit-mark other-edit-mark">(已编辑)</text>
+                </view>
+                <!-- 引用文字消息 -->
+                <view v-if="row.msg.type == 'quote'" class="bubble">
                   <rich-text
                     :nodes="row.msg.content.text"
                     style="white-space: pre-wrap"
@@ -249,6 +333,19 @@
                     mode="scaleToFill"
                     ><u-loading slot="loading"></u-loading
                   ></u-image>
+                </view>
+              </view>
+            </view>
+            
+            <!-- 别人撤回的消息 -->
+            <view 
+              class="other recalled" 
+              v-if="row.msg.userinfo.uid != myuid && row.msg.isRecalled"
+            >
+              <view class="system">
+                <view class="text recall-msg">
+                  <text class="recall-icon">↩️</text>
+                  <text>{{ row.msg.content?.text || (row.msg.userinfo?.username || '对方') + '撤回了一条消息' }}</text>
                 </view>
               </view>
             </view>
@@ -367,6 +464,48 @@
       ></view>
       <view class="tis" :class="willStop ? 'change' : ''">{{ recordTis }}</view>
     </view>
+    
+    <!-- 引用回复预览 -->
+    <view v-if="showQuotePreview" class="quote-preview-bar">
+      <view class="quote-preview-content">
+        <view class="quote-preview-header">
+          <text class="quote-preview-title">回复消息</text>
+          <view class="quote-preview-close" @tap="cancelQuoteReply">
+            <text class="close-icon">✕</text>
+          </view>
+        </view>
+        <view class="quote-preview-text">
+          <text>{{ quotePreviewText }}</text>
+        </view>
+      </view>
+    </view>
+    
+    <!-- 对方输入状态显示 -->
+    <view v-if="isOtherTyping" class="typing-status-bar">
+      <view class="typing-indicator">
+        <view class="typing-dot"></view>
+        <view class="typing-dot"></view>
+        <view class="typing-dot"></view>
+      </view>
+      <text class="typing-text">{{ otherTypingName }}正在输入...</text>
+    </view>
+    
+    <!-- 消息操作菜单 -->
+    <message-actions
+      v-if="showActionsMenu"
+      :visible="showActionsMenu"
+      :message="actionMenuMessage"
+      :is-own="actionMenuMessage?.msg?.userinfo?.uid === myuid"
+      :position="actionMenuPosition"
+      :window-width="windowWidth"
+      @close="closeActionsMenu"
+      @recall="handleRecallMsg"
+      @edit="handleEditMsg"
+      @quote="handleQuoteReply"
+      @copy="handleCopyMsg"
+      @forward="handleForwardMsg"
+      @delete="handleDeleteMsg"
+    ></message-actions>
   </view>
 </template>
 
@@ -1592,6 +1731,244 @@ export default {
         showCancel: false,
         confirmText: '知道了'
       })
+    },
+
+    // ========== 消息增强功能 ==========
+
+    // 显示消息操作菜单
+    showMsgActions(msg, event) {
+      if (!msg || !msg.msg) return
+      
+      this.actionMenuMessage = msg
+      
+      if (event && event.touches && event.touches.length > 0) {
+        const touch = event.touches[0]
+        this.actionMenuPosition = {
+          x: touch.clientX * 2,
+          y: touch.clientY * 2
+        }
+      } else {
+        this.actionMenuPosition = {
+          x: this.windowWidth / 2,
+          y: 400
+        }
+      }
+      
+      this.showActionsMenu = true
+    },
+
+    // 关闭消息操作菜单
+    closeActionsMenu() {
+      this.showActionsMenu = false
+      this.actionMenuMessage = null
+    },
+
+    // 处理消息撤回
+    async handleRecallMsg(msg) {
+      if (!msg || !msg.msg) return
+      
+      if (!canRecallMessage(msg)) {
+        uni.showToast({
+          title: '已超过撤回时间限制',
+          icon: 'none'
+        })
+        return
+      }
+
+      const result = await this.$store.dispatch('chat/sendRecallMessage', {
+        msgId: msg.msg.id,
+        targetId: this.targetId
+      })
+
+      if (result === false) {
+        uni.showToast({
+          title: '撤回失败',
+          icon: 'none'
+        })
+      } else {
+        uni.showToast({
+          title: '已撤回',
+          icon: 'success'
+        })
+      }
+
+      this.closeActionsMenu()
+    },
+
+    // 处理消息编辑
+    handleEditMsg(msg) {
+      if (!msg || !msg.msg) return
+      
+      if (msg.msg.type !== textType && msg.msg.type !== editType && msg.msg.type !== quoteType) {
+        uni.showToast({
+          title: '只能编辑文字消息',
+          icon: 'none'
+        })
+        return
+      }
+
+      this.editingMessage = msg
+      this.textMsg = msg.msg.content?.text || ''
+      
+      uni.showModal({
+        title: '编辑消息',
+        content: this.textMsg,
+        editable: true,
+        placeholderText: '请输入新内容',
+        success: async (res) => {
+          if (res.confirm) {
+            const newContent = res.content || this.textMsg
+            if (newContent.trim() === '') {
+              uni.showToast({
+                title: '消息内容不能为空',
+                icon: 'none'
+              })
+              return
+            }
+
+            const result = await this.$store.dispatch('chat/sendEditMessage', {
+              msgId: msg.msg.id,
+              targetId: this.targetId,
+              newContent: newContent
+            })
+
+            if (result === false) {
+              uni.showToast({
+                title: '编辑失败',
+                icon: 'none'
+              })
+            } else {
+              uni.showToast({
+                title: '已编辑',
+                icon: 'success'
+              })
+            }
+          }
+        }
+      })
+
+      this.closeActionsMenu()
+    },
+
+    // 处理引用回复
+    handleQuoteReply(msg) {
+      if (!msg || !msg.msg) return
+      
+      if (msg.msg.isRecalled) {
+        uni.showToast({
+          title: '无法引用已撤回的消息',
+          icon: 'none'
+        })
+        return
+      }
+
+      this.quoteMessage = msg
+      this.editingMessage = null
+      this.textMsg = ''
+      
+      uni.showToast({
+        title: '已选择引用回复',
+        icon: 'none'
+      })
+
+      this.closeActionsMenu()
+    },
+
+    // 取消引用回复
+    cancelQuoteReply() {
+      this.quoteMessage = null
+      this.editingMessage = null
+      this.textMsg = ''
+    },
+
+    // 处理复制消息
+    handleCopyMsg(msg) {
+      if (!msg || !msg.msg) return
+      
+      const content = msg.msg.content?.text || ''
+      if (content) {
+        uni.setClipboardData({
+          data: content,
+          success: () => {
+            uni.showToast({
+              title: '已复制',
+              icon: 'success'
+            })
+          }
+        })
+      } else {
+        uni.showToast({
+          title: '该消息类型无法复制',
+          icon: 'none'
+        })
+      }
+
+      this.closeActionsMenu()
+    },
+
+    // 处理转发消息
+    handleForwardMsg(msg) {
+      if (!msg || !msg.msg) return
+      
+      if (msg.msg.isRecalled) {
+        uni.showToast({
+          title: '无法转发已撤回的消息',
+          icon: 'none'
+        })
+        return
+      }
+
+      uni.showActionSheet({
+        itemList: ['转发给好友', '转发到圈子'],
+        success: (res) => {
+          if (res.tapIndex === 0) {
+            uni.showToast({
+              title: '选择要转发的好友',
+              icon: 'none'
+            })
+          } else if (res.tapIndex === 1) {
+            uni.showToast({
+              title: '选择要转发的圈子',
+              icon: 'none'
+            })
+          }
+        }
+      })
+
+      this.closeActionsMenu()
+    },
+
+    // 处理删除消息
+    handleDeleteMsg(msg) {
+      if (!msg || !msg.msg) return
+      
+      uni.showModal({
+        title: '删除消息',
+        content: '确定要删除这条消息吗？',
+        confirmText: '删除',
+        confirmColor: '#ff4d4f',
+        success: (res) => {
+          if (res.confirm) {
+            const index = this.msgList.findIndex(item => item.msg && item.msg.id === msg.msg.id)
+            if (index !== -1) {
+              this.msgList.splice(index, 1)
+              uni.showToast({
+                title: '已删除',
+                icon: 'success'
+              })
+            }
+          }
+        }
+      })
+
+      this.closeActionsMenu()
+    },
+
+    // 发送输入状态
+    sendTypingStatus(isTyping) {
+      if (!this.targetId) return
+      
+      this.$store.dispatch('chat/sendTypingStatus', { isTyping })
     }
   }
 }
@@ -1664,6 +2041,268 @@ export default {
   .notice-btn {
     position: relative;
     left: 30%;
+  }
+}
+
+// ========== 消息增强功能样式 ==========
+
+// 撤回消息样式
+.recall-msg {
+  .recall-icon {
+    margin-right: 10rpx;
+    font-size: 28rpx;
+  }
+}
+
+// 撤回的消息行
+.recalled {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  margin: 20rpx 0;
+}
+
+// 引用回复预览
+.quote-preview {
+  width: 100%;
+  margin-bottom: 8rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 12rpx;
+  background-color: rgba(0, 0, 0, 0.05);
+  border-left: 4rpx solid #f06c7a;
+  box-sizing: border-box;
+
+  .quote-header {
+    display: flex;
+    align-items: center;
+    margin-bottom: 6rpx;
+
+    .quote-username {
+      font-size: 24rpx;
+      color: #999999;
+      font-weight: 500;
+    }
+  }
+
+  .quote-content {
+    display: flex;
+    align-items: center;
+
+    .quote-text {
+      font-size: 26rpx;
+      color: #666666;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+  }
+}
+
+// 自己的引用预览
+.my-quote {
+  background-color: rgba(255, 255, 255, 0.2);
+  border-left: 4rpx solid #ffffff;
+}
+
+// 别人的引用预览
+.other-quote {
+  background-color: rgba(240, 108, 122, 0.05);
+  border-left: 4rpx solid #f06c7a;
+}
+
+// 编辑标记
+.edit-mark {
+  font-size: 22rpx;
+  color: rgba(255, 255, 255, 0.6);
+  margin-left: 10rpx;
+  vertical-align: super;
+}
+
+// 别人的编辑标记
+.other-edit-mark {
+  color: rgba(102, 102, 102, 0.6);
+}
+
+// 消息状态
+.msg-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 6rpx;
+  padding-right: 10rpx;
+
+  .status-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    .status-text {
+      font-size: 20rpx;
+      color: #999999;
+    }
+  }
+
+  // 发送中
+  .sending {
+    .status-text {
+      color: #999999;
+      animation: sendingPulse 1s ease-in-out infinite;
+    }
+  }
+
+  // 已发送
+  .sent {
+    .status-text {
+      color: #999999;
+    }
+  }
+
+  // 已读
+  .read {
+    .status-text {
+      color: #1890ff;
+    }
+  }
+
+  // 发送失败
+  .failed {
+    .status-text {
+      color: #ff4d4f;
+      font-weight: bold;
+    }
+  }
+}
+
+// 发送中动画
+@keyframes sendingPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+// 引用回复预览栏
+.quote-preview-bar {
+  position: fixed;
+  bottom: 100rpx;
+  left: 0;
+  right: 0;
+  background-color: #ffffff;
+  border-top: 1rpx solid #eeeeee;
+  z-index: 30;
+  padding: 16rpx 20rpx;
+
+  .quote-preview-content {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+
+    .quote-preview-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8rpx;
+
+      .quote-preview-title {
+        font-size: 26rpx;
+        color: #f06c7a;
+        font-weight: 500;
+      }
+
+      .quote-preview-close {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 8rpx;
+
+        .close-icon {
+          font-size: 28rpx;
+          color: #999999;
+        }
+      }
+    }
+
+    .quote-preview-text {
+      display: flex;
+      align-items: center;
+      width: 100%;
+
+      text {
+        font-size: 28rpx;
+        color: #666666;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 100%;
+      }
+    }
+  }
+}
+
+// 对方输入状态显示
+.typing-status-bar {
+  position: fixed;
+  bottom: 100rpx;
+  left: 20rpx;
+  background-color: rgba(255, 255, 255, 0.95);
+  border-radius: 30rpx;
+  padding: 12rpx 20rpx;
+  display: flex;
+  align-items: center;
+  z-index: 30;
+  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.1);
+
+  .typing-indicator {
+    display: flex;
+    align-items: center;
+    margin-right: 12rpx;
+
+    .typing-dot {
+      width: 10rpx;
+      height: 10rpx;
+      background-color: #f06c7a;
+      border-radius: 50%;
+      margin-right: 6rpx;
+      animation: typingBounce 1.4s ease-in-out infinite;
+
+      &:nth-child(1) {
+        animation-delay: 0s;
+      }
+
+      &:nth-child(2) {
+        animation-delay: 0.2s;
+      }
+
+      &:nth-child(3) {
+        animation-delay: 0.4s;
+        margin-right: 0;
+      }
+    }
+  }
+
+  .typing-text {
+    font-size: 24rpx;
+    color: #666666;
+  }
+}
+
+// 输入状态动画
+@keyframes typingBounce {
+  0%, 60%, 100% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-8rpx);
+  }
+}
+
+// 调整输入栏位置（当有引用预览或输入状态时）
+.input-box {
+  &.showLayer {
+    bottom: 200rpx;
   }
 }
 </style>
