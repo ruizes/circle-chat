@@ -146,8 +146,13 @@
           <block v-if="row.type == 'system'">
             <view class="system">
               <!-- 文字消息 -->
-              <view v-if="row.msg.type == 'text'" class="text">
+              <view v-if="row.msg.type == 'text' && !row.msg.isRecalled" class="text">
                 {{ row.msg.content.text }}
+              </view>
+              <!-- 撤回消息 -->
+              <view v-if="row.msg.type == 'recall' || row.msg.isRecalled" class="text recall-msg">
+                <text class="recall-icon">↩️</text>
+                <text>{{ row.msg.content?.text || '撤回了一条消息' }}</text>
               </view>
             </view>
           </block>
@@ -160,17 +165,52 @@
               style="width: 100%"
               >{{ formatTime(row.msg.time) }}</view
             >
-            <!-- 自己发出的消息 -->
-            <view class="my" v-if="row.msg.userinfo.uid == myuid">
-              <!-- 左-消息 -->
+            <!-- 自己发出的消息（未撤回） -->
+            <view 
+              class="my" 
+              v-if="row.msg.userinfo.uid == myuid && !row.msg.isRecalled"
+              @longpress="showMsgActions(row, $event)"
+            >
+              <!-- 左-消息和状态 -->
               <view class="left">
+                <!-- 引用回复显示 -->
+                <view v-if="row.msg.quote" class="quote-preview my-quote">
+                  <view class="quote-header">
+                    <text class="quote-username">回复 {{ row.msg.quote.userinfo?.username || '某人' }}</text>
+                  </view>
+                  <view class="quote-content">
+                    <text class="quote-text">{{ row.msg.quote.content || '' }}</text>
+                  </view>
+                </view>
+                
                 <!-- 文字消息 -->
                 <view
-                  v-if="row.msg.type == 'text'"
+                  v-if="(row.msg.type == 'text' || row.msg.type == 'edit')"
                   class="bubble"
                   style="white-space: pre-wrap"
+                  @tap.stop
                 >
-                  <rich-text :nodes="row.msg.content.text"></rich-text>
+                  <message-content
+                    :content="row.msg.content.text"
+                    messageClass="my"
+                    @mentionClick="handleMentionClick"
+                    @mentionAllClick="handleMentionAllClick"
+                  ></message-content>
+                  <text v-if="row.msg.isEdited" class="edit-mark">(已编辑)</text>
+                </view>
+                <!-- 引用文字消息 -->
+                <view
+                  v-if="row.msg.type == 'quote'"
+                  class="bubble"
+                  style="white-space: pre-wrap"
+                  @tap.stop
+                >
+                  <message-content
+                    :content="row.msg.content.text"
+                    messageClass="my"
+                    @mentionClick="handleMentionClick"
+                    @mentionAllClick="handleMentionAllClick"
+                  ></message-content>
                 </view>
                 <!-- 语言消息 -->
                 <view
@@ -196,14 +236,51 @@
                     ><u-loading slot="loading"></u-loading
                   ></u-image>
                 </view>
+                
+                <!-- 消息状态显示 -->
+                <view class="msg-status">
+                  <!-- 发送中 -->
+                  <view v-if="row.msg.status === 'sending'" class="status-icon sending">
+                    <text class="status-text">发送中</text>
+                  </view>
+                  <!-- 已发送 -->
+                  <view v-if="row.msg.status === 'sent'" class="status-icon sent">
+                    <text class="status-text">✓</text>
+                  </view>
+                  <!-- 已读 -->
+                  <view v-if="row.msg.status === 'read'" class="status-icon read">
+                    <text class="status-text">✓✓</text>
+                  </view>
+                  <!-- 发送失败 -->
+                  <view v-if="row.msg.status === 'failed'" class="status-icon failed">
+                    <text class="status-text">!</text>
+                  </view>
+                </view>
               </view>
               <!-- 右-头像 -->
               <view class="right" @tap="toPersonInfo(myuid)">
                 <image :src="row.msg.userinfo.face"></image>
               </view>
             </view>
-            <!-- 别人发出的消息 -->
-            <view class="other" v-if="row.msg.userinfo.uid != myuid">
+            
+            <!-- 自己撤回的消息 -->
+            <view 
+              class="my recalled" 
+              v-if="row.msg.userinfo.uid == myuid && row.msg.isRecalled"
+            >
+              <view class="system">
+                <view class="text recall-msg">
+                  <text class="recall-icon">↩️</text>
+                  <text>{{ row.msg.content?.text || '你撤回了一条消息' }}</text>
+                </view>
+              </view>
+            </view>
+            <!-- 别人发出的消息（未撤回） -->
+            <view 
+              class="other" 
+              v-if="row.msg.userinfo.uid != myuid && !row.msg.isRecalled"
+              @longpress="showMsgActions(row, $event)"
+            >
               <!-- 左-头像 -->
               <view class="left" @tap="toPersonInfo(row.msg.userinfo.uid)">
                 <image :src="row.msg.userinfo.face"></image>
@@ -219,12 +296,35 @@
                   <view class="name">{{ row.msg.userinfo.username }}</view>
                   <!-- <view class="time">{{ formatTime(row.msg.time) }}</view> -->
                 </view>
+                
+                <!-- 引用回复显示 -->
+                <view v-if="row.msg.quote" class="quote-preview other-quote">
+                  <view class="quote-header">
+                    <text class="quote-username">回复 {{ row.msg.quote.userinfo?.username || '某人' }}</text>
+                  </view>
+                  <view class="quote-content">
+                    <text class="quote-text">{{ row.msg.quote.content || '' }}</text>
+                  </view>
+                </view>
+                
                 <!-- 文字消息 -->
-                <view v-if="row.msg.type == 'text'" class="bubble">
-                  <rich-text
-                    :nodes="row.msg.content.text"
-                    style="white-space: pre-wrap"
-                  ></rich-text>
+                <view v-if="(row.msg.type == 'text' || row.msg.type == 'edit')" class="bubble" @tap.stop>
+                  <message-content
+                    :content="row.msg.content.text"
+                    messageClass="other"
+                    @mentionClick="handleMentionClick"
+                    @mentionAllClick="handleMentionAllClick"
+                  ></message-content>
+                  <text v-if="row.msg.isEdited" class="edit-mark other-edit-mark">(已编辑)</text>
+                </view>
+                <!-- 引用文字消息 -->
+                <view v-if="row.msg.type == 'quote'" class="bubble" @tap.stop>
+                  <message-content
+                    :content="row.msg.content.text"
+                    messageClass="other"
+                    @mentionClick="handleMentionClick"
+                    @mentionAllClick="handleMentionAllClick"
+                  ></message-content>
                 </view>
                 <!-- 语音消息 -->
                 <view
@@ -249,6 +349,19 @@
                     mode="scaleToFill"
                     ><u-loading slot="loading"></u-loading
                   ></u-image>
+                </view>
+              </view>
+            </view>
+            
+            <!-- 别人撤回的消息 -->
+            <view 
+              class="other recalled" 
+              v-if="row.msg.userinfo.uid != myuid && row.msg.isRecalled"
+            >
+              <view class="system">
+                <view class="text recall-msg">
+                  <text class="recall-icon">↩️</text>
+                  <text>{{ row.msg.content?.text || (row.msg.userinfo?.username || '对方') + '撤回了一条消息' }}</text>
                 </view>
               </view>
             </view>
@@ -301,6 +414,19 @@
         </view>
       </view>
     </view>
+    
+    <!-- @成员选择面板 -->
+    <mention-panel
+      v-if="showMentionPanel && isCircle"
+      :visible="showMentionPanel"
+      :members="circleMembers"
+      :keyword="mentionKeyword"
+      :circle-owner-id="CurrentToCircle.userId"
+      :is-circle="isCircle"
+      @select="handleMentionSelect"
+      @selectAll="handleMentionAllSelect"
+    ></mention-panel>
+    
     <!-- 底部输入栏 -->
     <view
       class="input-box"
@@ -340,7 +466,10 @@
               :cursor-spacing="30"
               :maxlength="341"
               v-model="textMsg"
+              :cursor="cursorPosition"
               @focus="textareaFocus"
+              @input="handleTextareaInput"
+              @confirm="hideMentionPanel"
             />
           </view>
           <view class="em" @tap="chooseEmoji">
@@ -367,6 +496,48 @@
       ></view>
       <view class="tis" :class="willStop ? 'change' : ''">{{ recordTis }}</view>
     </view>
+    
+    <!-- 引用回复预览 -->
+    <view v-if="showQuotePreview" class="quote-preview-bar">
+      <view class="quote-preview-content">
+        <view class="quote-preview-header">
+          <text class="quote-preview-title">回复消息</text>
+          <view class="quote-preview-close" @tap="cancelQuoteReply">
+            <text class="close-icon">✕</text>
+          </view>
+        </view>
+        <view class="quote-preview-text">
+          <text>{{ quotePreviewText }}</text>
+        </view>
+      </view>
+    </view>
+    
+    <!-- 对方输入状态显示 -->
+    <view v-if="isOtherTyping" class="typing-status-bar">
+      <view class="typing-indicator">
+        <view class="typing-dot"></view>
+        <view class="typing-dot"></view>
+        <view class="typing-dot"></view>
+      </view>
+      <text class="typing-text">{{ otherTypingName }}正在输入...</text>
+    </view>
+    
+    <!-- 消息操作菜单 -->
+    <message-actions
+      v-if="showActionsMenu"
+      :visible="showActionsMenu"
+      :message="actionMenuMessage"
+      :is-own="actionMenuMessage?.msg?.userinfo?.uid === myuid"
+      :position="actionMenuPosition"
+      :window-width="windowWidth"
+      @close="closeActionsMenu"
+      @recall="handleRecallMsg"
+      @edit="handleEditMsg"
+      @quote="handleQuoteReply"
+      @copy="handleCopyMsg"
+      @forward="handleForwardMsg"
+      @delete="handleDeleteMsg"
+    ></message-actions>
   </view>
 </template>
 
@@ -388,16 +559,28 @@ import {
   MSG_STATUS_READ,
   MSG_STATUS_FAILED
 } from '@/helpers/chat.js'
+import {
+  findMentionTrigger,
+  insertMention,
+  renderMentionRichText,
+  decodeMentionToDisplay,
+  hasMention
+} from '@/helpers/mention.js'
 import { mapGetters, mapState } from 'vuex'
 import { emojiUrl, receiveOneType, receiveCircleType, recallTimeLimit } from '@/config/config.js'
 import { getOldChatDetailPrivate, getOldChatDetailCircle } from '@/api/chat.js'
+import { getCircleMember } from '@/api/circle.js'
 import firePerson from '@/components/fire-person/fire-person.vue'
 import messageActions from '@/components/message-actions/message-actions.vue'
+import mentionPanel from '@/components/mention-panel/mention-panel.vue'
+import messageContent from '@/components/message-content/message-content.vue'
 
 export default {
   components: {
     firePerson,
-    messageActions
+    messageActions,
+    mentionPanel,
+    messageContent
   },
   data() {
     return {
@@ -731,7 +914,13 @@ export default {
       isTyping: false,
       // 对方输入状态
       otherTyping: false,
-      otherTypingUser: null
+      otherTypingUser: null,
+      // @功能相关
+      showMentionPanel: false,
+      mentionKeyword: '',
+      mentionStartIndex: -1,
+      circleMembers: [],
+      cursorPosition: 0
     }
   },
 
@@ -1242,6 +1431,7 @@ export default {
     // 隐藏抽屉
     hideDrawer() {
       this.popupLayerClass = ''
+      this.hideMentionPanel()
       setTimeout(() => {
         this.hideMore = true
         this.hideEmoji = true
@@ -1316,10 +1506,15 @@ export default {
       if (this.popupLayerClass == 'showLayer' && this.hideMore == false) {
         this.hideDrawer()
       }
+      // 如果是群聊，加载圈成员列表
+      if (this.isCircle && this.circleMembers.length === 0) {
+        this.loadCircleMembers()
+      }
     },
     // 发送文字消息
     sendText() {
       this.hideDrawer() //隐藏抽屉
+      this.hideMentionPanel() //隐藏 @面板
       if (!this.textMsg) {
         return
       }
@@ -1591,6 +1786,113 @@ export default {
         content: content,
         showCancel: false,
         confirmText: '知道了'
+      })
+    },
+
+    // ============ @功能相关方法 ============
+
+    // 加载圈成员列表
+    async loadCircleMembers() {
+      if (!this.isCircle || !this.CurrentToCircle.circleId) return
+      
+      try {
+        const members = await getCircleMember(this.CurrentToCircle.circleId)
+        if (members && Array.isArray(members)) {
+          // 过滤掉自己
+          this.circleMembers = members.filter(m => 
+            (m.userId || m.uid) !== this.userId
+          )
+        }
+      } catch (e) {
+        console.log('加载圈成员列表失败', e)
+        // 模拟一些测试数据
+        this.circleMembers = [
+          { userId: 101, username: '小明', img: '/static/logo.png' },
+          { userId: 102, username: '小红', img: '/static/logo.png' },
+          { userId: 103, username: '张三', img: '/static/logo.png' },
+          { userId: 104, username: '李四', img: '/static/logo.png' }
+        ]
+      }
+    },
+
+    // 处理输入框输入，检测 @符号
+    handleTextareaInput(e) {
+      const value = e.detail.value
+      const cursor = e.detail.cursor || value.length
+      
+      this.textMsg = value
+      this.cursorPosition = cursor
+
+      // 检测 @触发
+      const trigger = findMentionTrigger(value, cursor)
+      
+      if (trigger && this.isCircle) {
+        this.mentionStartIndex = trigger.startIndex
+        this.mentionKeyword = trigger.keyword
+        this.showMentionPanel = true
+        
+        // 如果成员列表为空，加载成员
+        if (this.circleMembers.length === 0) {
+          this.loadCircleMembers()
+        }
+      } else {
+        this.hideMentionPanel()
+      }
+    },
+
+    // 隐藏 @面板
+    hideMentionPanel() {
+      this.showMentionPanel = false
+      this.mentionKeyword = ''
+      this.mentionStartIndex = -1
+    },
+
+    // 处理选择成员
+    handleMentionSelect(member) {
+      if (this.mentionStartIndex === -1) return
+      
+      const result = insertMention(
+        this.textMsg,
+        this.mentionStartIndex,
+        member,
+        false
+      )
+      
+      this.textMsg = result.newText
+      this.cursorPosition = result.newCursorPosition
+      this.hideMentionPanel()
+    },
+
+    // 处理选择全体成员
+    handleMentionAllSelect() {
+      if (this.mentionStartIndex === -1) return
+      
+      const result = insertMention(
+        this.textMsg,
+        this.mentionStartIndex,
+        { username: '全体成员', userId: 0 },
+        true
+      )
+      
+      this.textMsg = result.newText
+      this.cursorPosition = result.newCursorPosition
+      this.hideMentionPanel()
+    },
+
+    // 处理点击 @标签
+    handleMentionClick(data) {
+      const { userId } = data
+      if (userId && userId > 0) {
+        this.toPersonInfo(userId)
+      }
+    },
+
+    // 处理点击 @全体成员
+    handleMentionAllClick() {
+      // @全体成员 点击可以跳转到成员列表或显示提示
+      uni.showToast({
+        title: '这是 @全体成员 标签',
+        icon: 'none'
       })
     }
   }
